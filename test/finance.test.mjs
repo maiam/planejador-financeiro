@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { cashPeriods, demo, parseCsv, parseOfx } from '../public/finance.mjs'
+import { cashPeriods, demo, parseCsv, parseOfx } from '../public/finance.js'
 
 test('caixa usa a data esperada no previsto e a quitação no realizado', () => {
   const { accounts } = demo()
