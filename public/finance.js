@@ -33,7 +33,11 @@ export function demo() {
       { ...common, id: 'expense' + i, description: 'Despesas do mês', category: 'expenses', amount: -expense[i] * 65 }
     )
   }
-  return { accounts, rows }
+  const statement = [
+    { id: 'demo-bank-fee', account: 'main', description: 'Débito de fornecedor', amount: rows[1].amount, actual: rows[1].actual },
+    { id: 'demo-bank-pix', account: 'main', description: 'Recebimento via Pix', amount: 125000, actual: '2026-01-18' }
+  ]
+  return { accounts, rows, statement }
 }
 
 export function cashPeriods(accounts, rows, year, field) {
@@ -140,7 +144,29 @@ export function parseOfx(text, name) {
 export function withoutAccount(data, id) {
   const transfers = new Set(data.rows.filter(row => row.account === id && row.transfer).map(row => row.transfer))
   return {
+    ...data,
+    ...(data.statement ? { statement: data.statement.filter(entry => entry.account !== id) } : {}),
     accounts: data.accounts.filter(account => account.id !== id),
     rows: data.rows.filter(row => row.account !== id && !transfers.has(row.transfer))
+  }
+}
+
+export function reconciliationCandidates(rows, entry) {
+  return rows.filter(row => !row.transfer && !row.statementId && row.account === entry.account &&
+    row.amount === entry.amount && (!row.actual || row.actual === entry.actual))
+}
+
+export function reconcileStatement(data, entryId, rowId, details) {
+  const entry = data.statement.find(item => item.id === entryId && !item.archived && !item.rowId)
+  if (!entry) throw new Error('Este item não está mais pendente.')
+  const row = rowId ? reconciliationCandidates(data.rows, entry).find(item => item.id === rowId) : details
+  if (!row) throw new Error('Selecione um lançamento disponível para conciliar.')
+  const linked = {
+    ...row, statementId: entry.id, account: entry.account, amount: entry.amount, actual: entry.actual
+  }
+  return {
+    ...data,
+    rows: rowId ? data.rows.map(item => item.id === rowId ? linked : item) : [...data.rows, linked],
+    statement: data.statement.map(item => item.id === entryId ? { ...item, rowId: linked.id } : item)
   }
 }
