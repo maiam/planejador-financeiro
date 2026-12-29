@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { cashPeriods, demo, parseCsv, parseOfx } from '../public/finance.js'
+import { cashPeriods, demo, parseCsv, parseOfx, withoutAccount } from '../public/finance.js'
 
 test('caixa usa a data esperada no previsto e a quitação no realizado', () => {
   const { accounts } = demo()
@@ -44,4 +44,20 @@ test('OFX extrai data, valor e identificador bancário', () => {
   assert.equal(row.source, 'ofx:Banco Exemplo:Q1')
   assert.equal(row.actual, '2026-01-31')
   assert.equal(row.amount, -2135)
+})
+
+test('excluir conta remove as duas pontas de suas transferências', () => {
+  const data = {
+    accounts: [{ id: 'a' }, { id: 'b' }],
+    rows: [
+      { id: 'sale', account: 'a' },
+      { id: 'out', account: 'a', transfer: 'pair' },
+      { id: 'in', account: 'b', transfer: 'pair' },
+      { id: 'keep', account: 'b' }
+    ]
+  }
+  assert.deepEqual(withoutAccount(data, 'a'), {
+    accounts: [{ id: 'b' }], rows: [{ id: 'keep', account: 'b' }]
+  })
+  assert.equal(data.rows.length, 4)
 })

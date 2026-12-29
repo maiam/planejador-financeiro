@@ -136,3 +136,11 @@ export function parseOfx(text, name) {
     }
   })
 }
+
+export function withoutAccount(data, id) {
+  const transfers = new Set(data.rows.filter(row => row.account === id && row.transfer).map(row => row.transfer))
+  return {
+    accounts: data.accounts.filter(account => account.id !== id),
+    rows: data.rows.filter(row => row.account !== id && !transfers.has(row.transfer))
+  }
+}
