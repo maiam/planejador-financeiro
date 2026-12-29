@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { cashPeriods, demo, parseCsv, parseOfx, withoutAccount } from '../public/finance.js'
+import { cashPeriods, demo, parseCsv, parseOfx, withoutAccount, reconcileStatement } from '../public/finance.js'
 
 test('caixa usa a data esperada no previsto e a quitação no realizado', () => {
   const { accounts } = demo()
@@ -60,4 +60,17 @@ test('excluir conta remove as duas pontas de suas transferências', () => {
     accounts: [{ id: 'b' }], rows: [{ id: 'keep', account: 'b' }]
   })
   assert.equal(data.rows.length, 4)
+})
+
+test('conciliar baixa o lançamento existente sem duplicar o caixa', () => {
+  const row = { id: 'r', account: 'bank', amount: 1200, expected: '2026-01-08', actual: '' }
+  const entry = { id: 'e', account: 'bank', amount: 1200, actual: '2026-01-09' }
+  const data = { rows: [row], statement: [entry] }
+  const next = reconcileStatement(data, 'e', 'r')
+  assert.equal(next.rows.length, 1)
+  assert.equal(next.rows[0].actual, entry.actual)
+  assert.equal(next.rows[0].expected, row.expected)
+  assert.equal(next.statement[0].rowId, row.id)
+  assert.throws(() => reconcileStatement(next, 'e', 'r'))
+  assert.equal(data.rows[0].actual, '')
 })
