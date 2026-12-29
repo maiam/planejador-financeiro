@@ -21,6 +21,6 @@ jobs:
       - name: Verificar sintaxe
         run: |
           node --check public/app.js
-          node --check public/finance.mjs
+          node --check public/finance.js
       - name: Executar testes
         run: node --test

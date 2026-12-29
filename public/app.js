@@ -1,4 +1,4 @@
-import { categories, months, monthKey, sum, demo, cashPeriods, parseCsv, parseOfx, parseMoney } from './finance.mjs'
+import { categories, months, monthKey, sum, demo, cashPeriods, parseCsv, parseOfx, parseMoney } from './finance.js'
 
 const app = document.querySelector('#app')
 const dialog = document.querySelector('#dialog')
