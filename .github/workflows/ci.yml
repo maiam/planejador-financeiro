@@ -24,3 +24,27 @@ jobs:
           node --check public/finance.js
       - name: Executar testes
         run: node --test
+
+  deploy:
+    name: Implantar na Hostinger
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: verify
+    runs-on: ubuntu-latest
+    concurrency:
+      group: hostinger-production
+    steps:
+      - name: Acionar webhook da Hostinger
+        env:
+          HOSTINGER_DEPLOY_WEBHOOK_URL: ${{ secrets.HOSTINGER_DEPLOY_WEBHOOK_URL }}
+        run: |
+          if [[ -z "$HOSTINGER_DEPLOY_WEBHOOK_URL" ]]; then
+            echo "::warning::Configure HOSTINGER_DEPLOY_WEBHOOK_URL para ativar a implantação automática."
+            exit 0
+          fi
+
+          curl --silent --show-error --fail --output /dev/null \
+            --proto '=https' --connect-timeout 10 --max-time 60 \
+            --header 'Content-Type: application/json' \
+            --header 'X-GitHub-Event: push' \
+            --data-binary "@$GITHUB_EVENT_PATH" \
+            --url "$HOSTINGER_DEPLOY_WEBHOOK_URL"
