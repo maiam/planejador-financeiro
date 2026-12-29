@@ -1,4 +1,4 @@
-import { categories, months, monthKey, sum, demo, cashPeriods, parseCsv, parseOfx, parseMoney } from './finance.js'
+import { categories, months, monthKey, sum, demo, cashPeriods, parseCsv, parseOfx, parseMoney, withoutAccount } from './finance.js?v=3'
 
 const app = document.querySelector('#app')
 const dialog = document.querySelector('#dialog')
@@ -7,7 +7,8 @@ const storageKey = 'maiam-financeiro-v1'
 const workspace = document.querySelector('#workspace')
 workspace.value = localStorage.getItem(storageKey + '-workspace') === 'local' ? 'local' : 'demo'
 const activeStorageKey = () => workspace.value === 'demo' ? storageKey : storageKey + '-local'
-const data = JSON.parse(localStorage.getItem(activeStorageKey()) || 'null') ||
+let savedData = localStorage.getItem(activeStorageKey())
+const data = JSON.parse(savedData || 'null') ||
   (workspace.value === 'demo' ? demo() : { accounts: [], rows: [] })
 workspace.addEventListener('change', () => {
   localStorage.setItem(storageKey + '-workspace', workspace.value)
@@ -39,10 +40,22 @@ function announce(message) {
 
 function save() {
   try {
-    localStorage.setItem(activeStorageKey(), JSON.stringify(data))
-  } catch {
-    announce('O navegador não conseguiu salvar. Os dados desta sessão ainda estão visíveis.')
+    writeData(data)
+    return true
+  } catch (error) {
+    announce('O navegador não conseguiu salvar. ' + error.message)
+    return false
   }
+}
+
+function writeData(nextData) {
+  const key = activeStorageKey()
+  if (localStorage.getItem(key) !== savedData) {
+    throw new Error('Os dados foram alterados em outra aba. Recarregue a página e tente novamente.')
+  }
+  const serialized = JSON.stringify(nextData)
+  localStorage.setItem(key, serialized)
+  savedData = serialized
 }
 
 const selectOptions = (options, selected) => options.map(([id, label]) =>
@@ -66,7 +79,7 @@ function render() {
   const availableYears = [...new Set([2026, year, ...data.rows.flatMap(row =>
     [row.competence, row.expected, row.actual].filter(Boolean).map(date => +date.slice(0, 4)))])].sort((a,b) => b-a)
   const header = '<header><div><h1>' + title + '</h1><p>' + description + '</p></div><div class="actions">' +
-    (active === 'contas' ? button('account', '+ Nova conta', 'primary') :
+    (active === 'contas' ? button('reset-data', 'Resetar dados', 'danger') + button('account', '+ Nova conta', 'primary') :
       button('import', '↑ Importar extrato') + button('new', '+ Novo lançamento', 'primary')) + '</div></header>'
   const filter = '<div class="filters">' + label('Ano', '<select id="year">' +
     selectOptions(availableYears.map(n => [n,n]), year) + '</select>') +
@@ -81,8 +94,11 @@ function render() {
     app.innerHTML = header + '<div class="filters"></div><div class="account-list">' + data.accounts.map(item => {
       const balance = (item.since <= today ? item.opening : 0) + sum(data.rows, row =>
         row.account === item.id && row.actual && row.actual >= item.since && row.actual <= today)
-      return '<button class="card" data-action="view-account" data-id="' + escape(item.id) + '"><span>' +
-        escape(item.name) + '</span><strong>' + money(balance) + '</strong><small>Ver movimentações</small></button>'
+      const id = escape(item.id)
+      return '<article class="card"><span>' + escape(item.name) + '</span><strong>' + money(balance) +
+        '</strong><div class="actions account-actions"><button data-action="view-account" data-id="' + id +
+        '">Ver movimentações</button><button class="danger" data-action="delete-account" data-id="' + id +
+        '">Excluir conta</button></div></article>'
     }).join('') + (data.accounts.length ? '' : '<p>Cadastre uma conta ou importe um CSV para começar.</p>') + '</div>'
     return
   }
@@ -255,10 +271,10 @@ function drawChart(planned, realized) {
   }
 }
 
-function openForm(title, fields, submit, onSubmit) {
+function openForm(title, fields, submit, onSubmit, destructive = false) {
   dialog.innerHTML = '<form><h2 id="dialog-title">' + title + '</h2>' + fields +
     '<p class="error" role="alert"></p><footer>' + button('close','Cancelar','subtle') +
-    '<button class="primary" type="submit">' + submit + '</button></footer></form>'
+    '<button class="' + (destructive ? 'danger-primary' : 'primary') + '" type="submit">' + submit + '</button></footer></form>'
   dialog.setAttribute('aria-labelledby', 'dialog-title')
   if (!dialog.open) dialog.showModal()
   dialog.querySelector('form').addEventListener('submit', async event => {
@@ -281,10 +297,48 @@ function dateField(title, name, value, required = false) {
 }
 
 function finish(message) {
-  save()
+  const saved = save()
   dialog.close()
   render()
-  if (message) announce(message)
+  if (saved && message) announce(message)
+}
+
+function replaceData(nextData, message) {
+  writeData(nextData)
+  Object.assign(data, nextData)
+  account = ''
+  status = ''
+  page = 0
+  dialog.close()
+  render()
+  announce(message)
+}
+
+function deleteAccountForm(id) {
+  const bank = data.accounts.find(item => item.id === id)
+  if (!bank) return
+  const nextData = withoutAccount(data, id)
+  const direct = data.rows.filter(row => row.account === id).length
+  const linked = data.rows.length - nextData.rows.length - direct
+  const details = '<p>A conta <strong>' + escape(bank.name) + '</strong>, seu saldo inicial e seus ' + direct +
+    ' lançamentos serão excluídos deste ambiente.</p>' +
+    (linked ? '<p>Também serão excluídas ' + linked + ' contrapartidas de transferências vinculadas em outras contas.</p>' : '') +
+    '<p>Esta ação é permanente.</p>'
+  openForm('Excluir conta bancária?', details, 'Excluir conta', () => replaceData(nextData, 'Conta excluída.'), true)
+}
+
+function resetDataForm() {
+  const isDemo = workspace.value === 'demo'
+  const details = '<p>Esta ação apaga as alterações em <strong>' +
+    (isDemo ? 'Demonstração' : 'Meus dados locais') + '</strong>, incluindo todas as contas, lançamentos e importações.</p>' +
+    '<p>' + (isDemo ? 'Os dados fictícios originais serão restaurados.' : 'O ambiente ficará vazio.') +
+    ' O outro ambiente será preservado.</p>' +
+    label('Digite RESETAR para confirmar', '<input name="confirmation" autocomplete="off" required>')
+  openForm('Resetar dados?', details, 'Resetar dados', form => {
+    if (form.get('confirmation').trim() !== 'RESETAR') throw new Error('Digite RESETAR para confirmar.')
+    const nextData = isDemo ? demo() : { accounts: [], rows: [] }
+    replaceData(nextData, 'Dados resetados.')
+  }, true)
 }
 
 function checkOpening(accountId, ...dates) {
@@ -453,6 +507,8 @@ app.addEventListener('click', event => {
     case 'new': movementForm(); break
     case 'edit': movementForm(data.rows.find(row => row.id === id)); break
     case 'account': accountForm(); break
+    case 'delete-account': deleteAccountForm(id); break
+    case 'reset-data': resetDataForm(); break
     case 'transfer': transferForm(); break
     case 'import': importForm(); break
     case 'view-account':
