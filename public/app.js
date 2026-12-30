@@ -1,4 +1,4 @@
-import { categories, months, monthKey, sum, demo, cashPeriods, parseCsv, parseOfx, parseMoney, withoutAccount, reconciliationCandidates, reconcileStatement } from './finance.js?v=4'
+import { categories, cashCategories, cashReportRows, months, monthKey, sum, demo, cashPeriods, parseCsv, parseOfx, parseMoney, withoutAccount, reconciliationCandidates, reconcileStatement, undoReconciliation } from './finance.js?v=7'
 
 const app = document.querySelector('#app')
 const dialog = document.querySelector('#dialog')
@@ -35,6 +35,8 @@ let year = workspace.value === 'demo' ? 2026 : new Date().getFullYear(), account
 let noticeTimer
 let movementView = 'statement', statementStatus = 'pending', statementQuery = '', statementMonth = ''
 let movementQuery = ''
+let editingEntry = ''
+const plannerDrafts = new Map()
 let chartObserver
 
 function announce(message) {
@@ -67,12 +69,31 @@ const selectOptions = (options, selected) => options.map(([id, label]) =>
   '<option value="' + escape(id) + '"' + (String(id) === String(selected) ? ' selected' : '') + '>' + escape(label) + '</option>'
 ).join('')
 const accountOptions = selected => selectOptions(data.accounts.map(item => [item.id, item.name]), selected)
-const categoryOptions = selected => selectOptions(Object.entries(categories).map(([id, cat]) => [id, cat[0]]), selected)
+const presetCategories = new Map(cashCategories.map(item => [item.id, item]))
+const categoryList = () => [
+  ...cashCategories.map(item => [item.id, item.name, item.title]),
+  ...(data.customCategories || []).map(item => [item.id, item.name]),
+  ...Object.entries(categories).map(([id, [name]]) => [id, name])
+]
+const categoryOptions = selected => selectOptions(categoryList().map(([id, name, title]) =>
+  [id, title ? name + ' · ' + title : name]), selected)
+const categoryGroup = id => presetCategories.get(id)?.group ||
+  data.customCategories?.find(item => item.id === id)?.group || id
+function categoryName(id) {
+  const preset = presetCategories.get(id)
+  if (preset) {
+    return cashCategories.some(item => item.id !== id && item.name === preset.name)
+      ? preset.name + ' · ' + preset.title : preset.name
+  }
+  return categories[id]?.[0] || data.customCategories?.find(item => item.id === id)?.name || categories.unknown[0]
+}
+const searchText = text => text.normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase('pt-BR').trim()
 const label = (title, field) => '<label>' + title + field.replace(/^<(input|select)/, '<$1 aria-label="' + escape(title) + '"') + '</label>'
 const button = (action, title, style = '') => '<button type="button" data-action="' + action + '" class="' + style + '">' + title + '</button>'
 const card = (title, value) => '<div class="card"><span>' + title + '</span><strong>' + value + '</strong></div>'
 
 function render() {
+  editingEntry = ''
   chartObserver?.disconnect()
   const route = location.hash.slice(1)
   const active = Object.hasOwn(routes, route) ? route : 'fluxo'
@@ -98,7 +119,7 @@ function render() {
     (active === 'movimentos' && movementView === 'statement' ?
       label('Mês', '<select id="statement-month">' + selectOptions([['','Todos os meses'], ...months.map((name,i) => [String(i+1).padStart(2,'0'),name])],statementMonth) + '</select>') +
       label('Situação', '<select id="statement-status">' + selectOptions([['pending','Pendentes'],['linked','Conciliados'],['archived','Arquivados']],statementStatus) + '</select>') +
-      label('Buscar no extrato', '<input type="search" id="statement-query" value="' + escape(statementQuery) + '" placeholder="Descrição ou valor">') : '') +
+      label('Buscar no extrato', '<input type="search" id="statement-query" value="' + escape(statementQuery) + '" placeholder="Histórico, referência ou valor">') : '') +
     (active === 'dre' ? label('Análise vertical', '<select id="av">' + selectOptions([['no','Ocultar'],['yes','Exibir AV']], showAv ? 'yes' : 'no') + '</select>') : '') +
     '</div>'
   if (active === 'contas') {
@@ -157,29 +178,15 @@ function report(title, mainColumns, subColumns, rows, summary) {
 }
 
 function cashTable(planned, realized) {
-  const definitions = [
-    ['Saldo do mês anterior','previous','group','first'],
-    ['Saldo inicial','opening','','sum'],
-    ['Recebimentos','income','group','sum'],
-    ['Receitas de vendas e serviços', 'sales','child','sum'],
-    ['Pagamentos','payment','group','sum'],
-    ['Custos operacionais','costs','child','sum'],
-    ['Despesas operacionais','expenses','child','sum'],
-    ['Transferências','transfer','','sum'],
-    ['Saldo final de caixa','balance','total','last']
-  ]
-  const rows = definitions.map(([name,key,style,total]) => {
-    const get = period => period[key] ?? sum(period.rows, row => !row.transfer && row.category === key)
-    const getTotal = periods => total === 'first' ? get(periods[0]) : total === 'last' ? get(periods.at(-1)) :
-      periods.reduce((result, item) => result + get(item), 0)
-    return { name, style, values: [...planned.flatMap((item,i) => [amount(get(item)), amount(get(realized[i]))]),
-      amount(getTotal(planned)), amount(getTotal(realized))] }
-  })
+  const rows = cashReportRows(planned, realized, new Map(categoryList())).map(row => ({
+    ...row, name: escape(row.name), values: row.values.map(value => value === null ? '' : amount(value))
+  }))
   return report('Fluxo mensal', [...months.map(name => name + ' ' + year), 'Total'], ['Previsto','Realizado'], rows)
 }
 
 function dreTable(rows) {
   const yearRows = rows.filter(row => !row.transfer && row.competence?.startsWith(String(year)))
+    .map(row => ({ ...row, category: categoryGroup(row.category) }))
   const periods = months.map((_, index) => yearRows.filter(row => row.competence.startsWith(monthKey(year, index))))
   periods.push(yearRows)
   const definition = [
@@ -214,29 +221,29 @@ function reconciliationList() {
     (!account || entry.account === account) && entry.actual.startsWith(year + '-') &&
     (!statementMonth || entry.actual.slice(5, 7) === statementMonth) &&
     (statementStatus === 'linked' ? entry.rowId : statementStatus === 'archived' ? entry.archived : !entry.archived && !entry.rowId) &&
-    (!query || [entry.description, money(entry.amount)].some(value => value.toLocaleLowerCase('pt-BR').includes(query))))
+    (!query || [entry.description, entry.memo, entry.reference, money(entry.amount)].some(value =>
+      value?.toLocaleLowerCase('pt-BR').includes(query))))
     .sort((a, b) => b.actual.localeCompare(a.actual))
   const pageSize = 20
   const last = Math.max(0, Math.ceil(visible.length / pageSize) - 1)
   page = Math.min(page, last)
-  const pairs = visible.slice(page * pageSize, (page + 1) * pageSize).map(entry => {
+  const pairs = visible.slice(page * pageSize, (page + 1) * pageSize).map((entry, index) => {
     const id = escape(entry.id)
     const bankName = data.accounts.find(bank => bank.id === entry.account)?.name
     const row = entry.rowId ? data.rows.find(item => item.id === entry.rowId) : suggestedMovement(entry)
+    const formId = 'planner-' + index
     const state = entry.rowId ? '<span class="pill">Conciliado</span>' : entry.archived ? '<span class="pill">Arquivado</span>' :
-      row ? '<span>Sugestão de vínculo</span><button class="primary" data-action="reconcile" data-id="' + id + '">Conciliar</button>' : ''
-    const archive = entry.rowId ? '' : entry.archived ?
+      row ? '<span>Sugestão de vínculo</span><button type="submit" form="' + formId +
+        '" class="primary" value="reconcile">Conciliar</button>' : ''
+    const statementActions = entry.rowId ?
+      '<button class="danger" data-action="undo-reconciliation" data-id="' + id + '">Excluir conciliação</button>' :
+      entry.archived ?
       '<button class="subtle" data-action="restore-statement" data-id="' + id + '">Restaurar</button>' :
       '<button class="subtle" data-action="archive-statement" data-id="' + id + '">Arquivar</button>'
-    const left = reconciliationCard('Extrato bancário', entry, entry.actual, bankName, archive)
-    const right = row ? reconciliationCard('Lançamento do planejador', row, row.actual || row.expected,
-      categories[row.category]?.[0], '<button data-action="edit" data-id="' + escape(row.id) + '">Editar</button>' +
-      (entry.rowId ? '' : '<button class="subtle" data-action="link-statement" data-id="' + id + '">Escolher outro</button>')) :
-      '<article class="panel reconciliation-card"><h2>Lançamento do planejador</h2><div class="reconciliation-empty">' +
-      '<strong>Nenhum lançamento correspondente</strong>' + (entry.archived ? '' :
-        '<div class="actions"><button data-action="link-statement" data-id="' + id + '">Vincular lançamento</button>' +
-        '<button class="primary" data-action="create-statement" data-id="' + id + '">Criar lançamento</button></div>') +
-      '</div></article>'
+    const history = (entry.memo ? '<span>' + escape(entry.memo) + '</span>' : '') +
+      (entry.reference ? '<span>Referência ' + escape(entry.reference) + '</span>' : '')
+    const left = reconciliationCard('Extrato bancário', entry, entry.actual, bankName, statementActions, history)
+    const right = plannerCard(entry, row, formId)
     return '<section class="reconciliation-pair">' + left + '<div class="reconciliation-action">' + state + '</div>' + right + '</section>'
   }).join('')
   return (pairs || '<p class="panel">Nenhum item de extrato para os filtros selecionados.</p>') +
@@ -245,13 +252,109 @@ function reconciliationList() {
       (page < last ? button('next','Próxima','subtle') : '') + '</div>' : '')
 }
 
-function reconciliationCard(title, row, date, detail, actions) {
+function reconciliationCard(title, row, date, detail, actions, history = '') {
   const sign = row.amount < 0 ? 'negative' : 'positive'
   return '<article class="panel reconciliation-card"><h2>' + title + '</h2>' +
     '<div class="reconciliation-meta"><time datetime="' + escape(date) + '">' + formatDate(date) +
     '</time><strong class="' + sign + '">' + money(row.amount) + '</strong></div>' +
-    '<div class="reconciliation-description"><strong>' + escape(row.description) + '</strong><span>' +
-    escape(detail) + '</span></div>' + (actions ? '<footer class="actions">' + actions + '</footer>' : '') + '</article>'
+    '<div class="reconciliation-description"><strong>' + escape(row.description) + '</strong>' +
+    history + '<span>' + escape(detail) + '</span></div>' +
+    (actions ? '<footer class="actions">' + actions + '</footer>' : '') + '</article>'
+}
+
+function categoryButton(id, name, selected, title) {
+  return '<button type="button" data-action="select-category" data-id="' + escape(id) +
+    '" aria-pressed="' + (id === selected) + '">' + escape(name) +
+    (title ? '<small>' + escape(title) + '</small>' : '') + '</button>'
+}
+
+function categoryPicker(selected) {
+  const options = categoryList().map(([id, name, title]) => categoryButton(id, name, selected, title)).join('')
+  return '<div class="category-picker"><span>Categoria</span>' +
+    '<input type="hidden" name="category" value="' + escape(selected) + '">' +
+    '<details><summary>' + escape(categoryName(selected)) + '</summary>' +
+    '<div class="category-menu"><input type="search" aria-label="Buscar categoria" placeholder="Buscar categoria">' +
+    '<div class="category-options">' + options + '</div>' +
+    '<p hidden>Nenhuma categoria encontrada</p>' + button('add-category', '+ Nova categoria') +
+    '</div></details></div>'
+}
+
+function selectCategory(picker, id) {
+  const field = picker.querySelector('[name="category"]')
+  field.value = id
+  field.dispatchEvent(new Event('change', { bubbles: true }))
+  picker.querySelector('summary').textContent = categoryName(id)
+  picker.querySelectorAll('[data-action="select-category"]').forEach(option => {
+    option.setAttribute('aria-pressed', String(option.dataset.id === id))
+  })
+  const search = picker.querySelector('[type="search"]')
+  search.value = ''
+  search.dispatchEvent(new Event('input', { bubbles: true }))
+  picker.querySelector('details').open = false
+  picker.querySelector('summary').focus()
+}
+
+function addCategoryForm(picker) {
+  const query = picker.querySelector('[type="search"]').value.trim()
+  const groups = Object.entries(categories).filter(([id]) => id !== 'unknown').map(([id, [name]]) => [id, name])
+  const fields = label('Nome da categoria', '<input name="name" required maxlength="80" value="' + escape(query) + '">') +
+    label('Grupo na DRE', '<select name="group" required><option value="">Selecione o grupo</option>' +
+      selectOptions(groups, '') + '</select>')
+  openForm('Nova categoria', fields, 'Adicionar categoria', form => {
+    const name = form.get('name').trim()
+    if (!name) throw new Error('Informe o nome da categoria.')
+    if (categoryList().some(([, existing]) => searchText(existing) === searchText(name))) {
+      throw new Error('Já existe uma categoria com esse nome.')
+    }
+    const group = form.get('group')
+    if (!groups.some(([id]) => id === group)) throw new Error('Selecione um grupo na DRE.')
+    const category = { id: crypto.randomUUID(), name, group }
+    const nextData = { ...data, customCategories: [...(data.customCategories || []), category] }
+    writeData(nextData)
+    data.customCategories = nextData.customCategories
+    dialog.close()
+    app.querySelectorAll('.category-options').forEach(list => {
+      list.insertAdjacentHTML('beforeend', categoryButton(category.id, name))
+    })
+    selectCategory(picker, category.id)
+    announce('Categoria adicionada.')
+  })
+}
+
+function plannerCard(entry, row, formId) {
+  const id = escape(entry.id)
+  const editing = editingEntry === entry.id
+  const draft = plannerDrafts.get(entry.id)
+  const category = draft?.category || row?.category || 'unknown'
+  const description = draft?.description ?? row?.description ?? entry.description
+  const classification = categoryPicker(category)
+  const title = '<article class="panel reconciliation-card"><h2>Lançamento do planejador</h2>'
+  if (!row && entry.archived) {
+    return title + '<div class="reconciliation-empty"><strong>Nenhum lançamento correspondente</strong></div></article>'
+  }
+  let fields
+  let actions
+  if (!row) {
+    fields = '<strong>Nenhum lançamento correspondente</strong>' +
+      movementFields({ category, description, competence: draft?.competence || entry.actual }, true, classification)
+    actions = '<button type="button" data-action="link-statement" data-id="' + id + '">Vincular lançamento</button>' +
+      '<button type="submit" class="primary">Criar e conciliar</button>'
+  } else if (editing) {
+    const summary = row.statementId ? '<div class="reconciliation-meta"><span>' + formatDate(entry.actual) +
+      '</span><strong class="' + (entry.amount < 0 ? 'negative' : 'positive') + '">' + money(entry.amount) + '</strong></div>' : ''
+    fields = summary + movementFields({ ...row, ...draft, category, description }, false, classification)
+    actions = button('cancel-planner', 'Cancelar', 'subtle') + '<button class="primary" type="submit">Salvar</button>'
+  } else {
+    const date = row.actual || row.expected
+    fields = '<div class="reconciliation-meta"><time datetime="' + escape(date) + '">' + formatDate(date) +
+      '</time><strong class="' + (row.amount < 0 ? 'negative' : 'positive') + '">' + money(row.amount) + '</strong></div>' +
+      descriptionField(description) + classification
+    actions = '<button type="button" data-action="edit-planner" data-id="' + id + '">Editar</button>' +
+      (entry.rowId ? '<button type="submit" class="primary">Salvar</button>' :
+        '<button type="button" class="subtle" data-action="link-statement" data-id="' + id + '">Escolher outro</button>')
+  }
+  return title + '<form class="planner-editor" id="' + formId + '" data-entry="' + id + '">' + fields +
+    '<p class="error" role="alert"></p><footer class="actions">' + actions + '</footer></form></article>'
 }
 
 function suggestedMovement(entry) {
@@ -260,30 +363,16 @@ function suggestedMovement(entry) {
   if (exact.length === 1) return exact[0]
 }
 
-function statementForm(id, action) {
+function statementForm(id) {
   const entry = data.statement.find(item => item.id === id && !item.rowId && !item.archived)
   if (!entry) return
   const context = '<p><strong>' + escape(entry.description) + '</strong> · ' + money(entry.amount) + ' · ' +
     formatDate(entry.actual) + '</p>'
-  const complete = (rowId, details) => replaceData(reconcileStatement(data,id,rowId,details),'Lançamento conciliado.',false)
-  if (action === 'create') {
-    const fields = context + label('Descrição', '<input name="description" required maxlength="180" value="' +
-      escape(entry.description) + '">') + label('Categoria', '<select name="category">' + categoryOptions('unknown') + '</select>') +
-      dateField('Competência','competence',entry.actual,true)
-    openForm('Criar lançamento do extrato', fields, 'Criar e conciliar', form => {
-      const description = form.get('description').trim()
-      if (!description) throw new Error('Informe a descrição do lançamento.')
-      complete(null, { id: crypto.randomUUID(), description, category: form.get('category'),
-        competence: form.get('competence'), expected: entry.actual })
-    })
-    return
-  }
-  if (action === 'suggestion') {
-    const row = suggestedMovement(entry)
-    if (!row) return
-    openForm('Confirmar conciliação', context + '<p>Vincular ao lançamento <strong>' + escape(row.description) +
-      '</strong>. A quitação usará a data do extrato.</p>', 'Confirmar conciliação', () => complete(row.id))
-    return
+  const complete = rowId => {
+    const category = plannerDrafts.get(id)?.category
+    const rows = category ? data.rows.map(row => row.id === rowId ? { ...row, category } : row) : data.rows
+    replaceData(reconcileStatement({ ...data, rows }, id, rowId), 'Lançamento conciliado.', false)
+    plannerDrafts.delete(id)
   }
   const choices = reconciliationCandidates(data.rows,entry).map(row =>
     [row.id, row.description + ' · ' + formatDate(row.actual || row.expected)])
@@ -294,6 +383,26 @@ function statementForm(id, action) {
   }
   openForm('Vincular lançamento', context + label('Lançamento', '<select name="row" required><option value="">Selecione</option>' +
     selectOptions(choices,'') + '</select>'), 'Vincular e conciliar', form => complete(form.get('row')))
+}
+
+function undoReconciliationForm(id) {
+  const entry = data.statement.find(item => item.id === id && item.rowId)
+  if (!entry) return
+  const effect = entry.reconciliation?.createdFromStatement
+    ? 'O lançamento criado a partir deste extrato será excluído do planejador.'
+    : entry.reconciliation?.previousActual === ''
+      ? 'O lançamento será mantido e voltará a ficar em aberto.'
+      : 'O lançamento e sua data de quitação serão mantidos.'
+  const details = '<p><strong>' + escape(entry.description) + '</strong> · ' + money(entry.amount) +
+    ' · ' + formatDate(entry.actual) + '</p><p>O item do extrato voltará para Pendentes. ' + effect + '</p>'
+  openForm('Excluir conciliação?', details, 'Excluir conciliação', () => {
+    const nextData = undoReconciliation(data, id)
+    replaceData(nextData, 'Conciliação excluída. Item devolvido a Pendentes.', false)
+    plannerDrafts.delete(id)
+    statementStatus = 'pending'
+    page = 0
+    render()
+  }, true)
 }
 
 function archiveStatement(id, archived) {
@@ -309,7 +418,7 @@ function archiveStatement(id, archived) {
 
 function movementCategory(row) {
   if (row.transfer) return 'Transferência'
-  const name = categories[row.category][0]
+  const name = categoryName(row.category)
   return row.originalCategory && row.category === 'unknown' ? name + ' · ' + row.originalCategory : name
 }
 
@@ -432,6 +541,7 @@ function replaceData(nextData, message, resetFilters = true) {
   writeData(nextData)
   Object.assign(data, nextData)
   if (resetFilters) {
+    plannerDrafts.clear()
     account = ''
     status = ''
     movementQuery = ''
@@ -479,40 +589,76 @@ function checkOpening(accountId, ...dates) {
   }
 }
 
+function descriptionField(value) {
+  return label('Descrição', '<input name="description" required maxlength="180" value="' + escape(value) + '">')
+}
+
+function movementFields(row, creatingFromStatement = false, classification) {
+  const description = descriptionField(row?.description)
+  classification ??= label('Categoria', '<select name="category">' + categoryOptions(row?.category || 'unknown') + '</select>')
+  const competence = dateField('Competência', 'competence', row?.competence || today, true)
+  if (creatingFromStatement) return description + '<div class="fields">' + classification + competence + '</div>'
+
+  const expected = dateField('Pagamento esperado', 'expected', row?.expected || today, true)
+  if (row?.statementId) {
+    return description + classification + '<div class="fields">' + competence + expected + '</div>'
+  }
+  const type = label('Tipo', '<select name="type">' + selectOptions([['in','Receita'],['out','Despesa']], row?.amount < 0 ? 'out' : 'in') + '</select>')
+  const value = label('Valor (R$)', '<input name="value" inputmode="decimal" required placeholder="0,00" value="' +
+    (row ? (Math.abs(row.amount) / 100).toFixed(2).replace('.', ',') : '') + '">')
+  const bank = label('Conta financeira', '<select name="account">' + accountOptions(row?.account || account) + '</select>')
+  return description + '<div class="fields">' + type + value + classification + bank +
+    competence + expected + dateField('Quitação (opcional)', 'actual', row?.actual) + '</div>'
+}
+
+function updatedMovement(form, row, entry) {
+  const item = Object.fromEntries(form)
+  const description = item.description.trim()
+  if (!description) throw new Error('Informe a descrição do lançamento.')
+  if (row && !form.has('competence')) return { ...row, description, category: item.category }
+  const updated = {
+    ...row, id: row?.id || crypto.randomUUID(), description, category: item.category,
+    competence: item.competence, expected: item.expected || entry?.actual
+  }
+  if (entry && !row) return updated
+  if (row?.statementId) {
+    checkOpening(row.account, row.actual, updated.expected)
+    return updated
+  }
+  const cents = parseMoney(item.value)
+  if (!(cents > 0) && !(cents === 0 && row?.amount === 0)) {
+    throw new Error('Informe um valor positivo em reais, com até duas casas decimais.')
+  }
+  checkOpening(item.account, item.actual, item.expected)
+  return { ...updated, account: item.account, actual: item.actual, amount: item.type === 'out' ? -cents : cents }
+}
+
+function saveMovement(form, row, entry, reconcile = false) {
+  const updated = updatedMovement(form, row, entry)
+  if (entry && !row) {
+    replaceData(reconcileStatement(data, entry.id, null, updated), 'Lançamento conciliado.', false)
+    return
+  }
+  const rows = row ? data.rows.map(item => item.id === row.id ? updated : item) : [...data.rows, updated]
+  const nextData = { ...data, rows }
+  if (reconcile) {
+    if (updated.account !== entry.account || updated.amount !== entry.amount ||
+        (updated.actual && updated.actual !== entry.actual)) {
+      throw new Error('Para conciliar, a conta e o valor devem coincidir com o extrato. A quitação deve estar vazia ou ter a data do extrato.')
+    }
+    replaceData(reconcileStatement(nextData, entry.id, row.id), 'Lançamento conciliado.', false)
+    return
+  }
+  replaceData(nextData, 'Lançamento salvo.', false)
+}
+
 function movementForm(row) {
   if (!data.accounts.length) {
     accountForm()
     return
   }
-  const description = label('Descrição', '<input name="description" required maxlength="180" value="' + escape(row?.description) + '">')
-  const type = label('Tipo', '<select name="type">' + selectOptions([['in','Receita'],['out','Despesa']], row?.amount < 0 ? 'out' : 'in') + '</select>')
-  const value = label('Valor (R$)', '<input name="value" inputmode="decimal" required placeholder="0,00" value="' +
-    (row ? (Math.abs(row.amount) / 100).toFixed(2).replace('.', ',') : '') + '">')
-  const bank = label('Conta financeira', '<select name="account">' + accountOptions(row?.account || account) + '</select>')
-  const classification = label('Categoria', '<select name="category">' + categoryOptions(row?.category || 'unknown') + '</select>')
-  const fields = description + '<div class="fields">' + type + value + classification + bank +
-    dateField('Competência','competence',row?.competence || today,true) +
-    dateField('Pagamento esperado','expected',row?.expected || today,true) +
-    dateField('Quitação (opcional)','actual',row?.actual) + '</div>'
-  openForm(row ? 'Editar lançamento' : 'Novo lançamento', fields, 'Salvar lançamento', form => {
-    const item = Object.fromEntries(form)
-    const cents = parseMoney(item.value)
-    const signedAmount = item.type === 'out' ? -cents : cents
-    if (row?.statementId && (row.amount !== signedAmount || row.account !== item.account || row.actual !== item.actual)) {
-      throw new Error('O valor, a conta e a quitação de um lançamento conciliado estão vinculados ao extrato.')
-    }
-    if (!(cents > 0) && !(cents === 0 && row?.amount === 0)) throw new Error('Informe um valor positivo em reais, com até duas casas decimais.')
-    if (!item.description.trim()) throw new Error('Informe a descrição do lançamento.')
-    checkOpening(item.account, item.actual, item.expected)
-    const updated = {
-      ...row, id: row?.id || crypto.randomUUID(), description: item.description.trim(), account: item.account,
-      competence: item.competence, expected: item.expected, actual: item.actual, category: item.category,
-      amount: signedAmount
-    }
-    if (row) data.rows[data.rows.indexOf(row)] = updated
-    else data.rows.push(updated)
-    finish('Lançamento salvo.')
-  })
+  openForm(row ? 'Editar lançamento' : 'Novo lançamento', movementFields(row), 'Salvar lançamento',
+    form => saveMovement(form, row))
 }
 
 function accountForm(bank) {
@@ -643,7 +789,52 @@ function importForm() {
     })
 }
 
+app.addEventListener('toggle', event => {
+  const menu = event.target
+  if (!menu.open || !menu.matches('.category-picker details')) return
+  app.querySelectorAll('.category-picker details[open]').forEach(other => {
+    if (other !== menu) other.open = false
+  })
+  menu.querySelector('input').focus()
+}, true)
+
+document.addEventListener('click', event => {
+  if (event.target.closest('.category-picker, dialog')) return
+  app.querySelectorAll('.category-picker details[open]').forEach(menu => { menu.open = false })
+})
+
+app.addEventListener('keydown', event => {
+  const menu = event.target.closest('.category-picker details[open]')
+  if (menu && event.key === 'Escape') {
+    menu.open = false
+    menu.querySelector('summary').focus()
+  }
+})
+
+app.addEventListener('submit', event => {
+  const form = event.target
+  if (!form.matches('.planner-editor')) return
+  event.preventDefault()
+  const entry = data.statement.find(item => item.id === form.dataset.entry)
+  const row = entry.rowId ? data.rows.find(item => item.id === entry.rowId) : suggestedMovement(entry)
+  try {
+    saveMovement(new FormData(form), row, entry, event.submitter?.value === 'reconcile')
+    plannerDrafts.delete(entry.id)
+  } catch (error) {
+    form.querySelector('.error').textContent = error.message
+  }
+})
+
 app.addEventListener('change', event => {
+  const editor = event.target.closest('.planner-editor')
+  if (editor) {
+    const { name, value } = event.target
+    if (name === 'category' || name === 'description' || name === 'competence') {
+      const id = editor.dataset.entry
+      plannerDrafts.set(id, { ...plannerDrafts.get(id), [name]: value })
+    }
+    return
+  }
   const { id, value } = event.target
   if (id === 'statement-query' || id === 'movement-search') return
   if (id === 'statement-status') statementStatus = value
@@ -659,10 +850,19 @@ app.addEventListener('change', event => {
 })
 app.addEventListener('input', event => {
   const { id, value } = event.target
+  const menu = event.target.closest('.category-menu')
+  if (menu) {
+    const query = searchText(value)
+    const options = menu.querySelectorAll('.category-options button')
+    for (const option of options) option.hidden = !searchText(option.textContent).includes(query)
+    menu.querySelector('p').hidden = [...options].some(option => !option.hidden)
+    return
+  }
   if (id !== 'statement-query' && id !== 'movement-search') return
   page = 0
   const results = document.querySelector('#movement-results')
   if (id === 'statement-query') {
+    editingEntry = ''
     statementQuery = value
     results.innerHTML = reconciliationList()
   } else {
@@ -682,9 +882,17 @@ app.addEventListener('click', event => {
       render()
       app.querySelector('[aria-pressed="true"]')?.focus()
       break
-    case 'reconcile': statementForm(id, 'suggestion'); break
-    case 'link-statement': statementForm(id, 'link'); break
-    case 'create-statement': statementForm(id, 'create'); break
+    case 'select-category': selectCategory(target.closest('.category-picker'), id); break
+    case 'add-category': addCategoryForm(target.closest('.category-picker')); break
+    case 'link-statement': statementForm(id); break
+    case 'undo-reconciliation': undoReconciliationForm(id); break
+    case 'edit-planner':
+    case 'cancel-planner':
+      if (action === 'cancel-planner') plannerDrafts.delete(editingEntry)
+      editingEntry = action === 'edit-planner' ? id : ''
+      document.querySelector('#movement-results').innerHTML = reconciliationList()
+      app.querySelector('.planner-editor [name="description"]')?.focus()
+      break
     case 'archive-statement': archiveStatement(id, true); break
     case 'restore-statement': archiveStatement(id, false); break
     case 'new': movementForm(); break

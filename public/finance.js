@@ -9,6 +9,97 @@ export const categories = {
   unknown: ['A classificar', 'pendente']
 }
 
+export const cashGroups = [
+  { title: "3.01 Receitas de Vendas e de Serviços", side: 'income', group: 'sales', items: [
+    ['services', "Receitas de Serviços"],
+    ['productSales', "Receitas de Vendas"],
+  ] },
+  { title: "3.02 Receitas Financeiras", side: 'income', group: 'financial', items: [
+    ['investmentIncome', "Rendimentos de Aplicações"],
+  ] },
+  { title: "3.03 Outras Receitas e Entradas", side: 'income', group: 'other', items: [
+    ['bankLoanIn', "Empréstimos de Bancos", 'investments'],
+    ['unidentifiedIncome', "Receitas a Identificar"],
+    ['cashSalesIn', "Vendas em Dinheiro", 'sales'],
+  ] },
+  { title: "4.01 Impostos sobre Vendas e sobre Serviços", side: 'payment', group: 'taxes', items: [
+    ['simples', "Simples Nacional - DAS"],
+  ] },
+  { title: "4.02 Despesas com Vendas e Serviços", side: 'payment', group: 'costs', items: [
+    ['serviceMaterials', "Materiais Aplicados na Prestação de Serviços"],
+    ['architectFees', "RT Arquitetos"],
+    ['cashSalesOut', "Vendas em Dinheiro"],
+  ] },
+  { title: "4.03 Despesas com Salários e Encargos", side: 'payment', group: 'expenses', items: [
+    ['bonusFirst', "13º Salário - 1ª Parcela"],
+    ['bonusSecond', "13º Salário - 2ª Parcela"],
+    ['fgts', "FGTS e Multa de FGTS"],
+    ['vacation', "Férias"],
+    ['payrollTax', "IRRF s/ Salários - DARF 0561"],
+    ['awards', "Prêmios"],
+    ['severance', "Rescisões"],
+    ['salaries', "Salários"],
+  ] },
+  { title: "4.04 Despesas com Colaboradores", side: 'payment', group: 'expenses', items: [
+    ['socialBenefit', "Benefício Social"],
+    ['occupationalManagement', "Gestao Ocupacional"],
+    ['lifeInsurance', "Seguro de Vida"],
+    ['uniforms', "Uniformes"],
+    ['transit', "Vale-Transporte"],
+  ] },
+  { title: "4.05 Despesas Administrativas", side: 'payment', group: 'expenses', items: [
+    ['kitchen', "Copa e Cozinha"],
+    ['creditCard', "Fatura Cartão de Crédito"],
+    ['accounting', "Honorários Contábeis"],
+    ['equipmentMaintenance', "Manutenção de Equipamentos"],
+    ['stationery', "Materiais de Escritório"],
+    ['telecom', "Telefonia e Internet"],
+  ] },
+  { title: "4.06 Despesas Comerciais", side: 'payment', group: 'expenses', items: [
+    ['abcPrime', "Abc Prime"],
+    ['apps', "Aplicativos"],
+    ['gifts', "Brindes para Clientes"],
+    ['cadn', "CADN"],
+    ['events', "Eventos"],
+    ['socialMedia', "Facebook/Instagram"],
+  ] },
+  { title: "4.07 Despesas com Imóvel", side: 'payment', group: 'expenses', items: [
+    ['rent', "Aluguel"],
+    ['electricity', "Energia Elétrica"],
+    ['buildingMaintenance', "Manutenção Predial"],
+    ['propertyInsurance', "Seguro de Imóveis"],
+    ['water', "Água e Saneamento"],
+  ] },
+  { title: "4.09 Despesas com Diretoria", side: 'payment', group: 'expenses', items: [
+    ['directorPay', "Pró-labore"],
+  ] },
+  { title: "4.10 Despesas Financeiras", side: 'payment', group: 'financial', items: [
+    ['bankFees', "Tarifas Bancárias"],
+  ] },
+  { title: "5.01 Bens Imobilizados da Empresa", side: 'payment', group: 'investments', items: [
+    ['machinery', "Máquinas, Equipamentos e Instalações Industriais"],
+    ['software', "Software / Licença de Uso"],
+  ] },
+  { title: "5.02 Empréstimos e Financiamentos", side: 'payment', group: 'investments', items: [
+    ['bankLoanOut', "Empréstimos de Bancos"],
+    ['overdraftInterest', "Juros Conta Garantida", 'financial'],
+  ] },
+  { title: null, side: 'payment', group: 'expenses', items: [
+    ['freightHelper', "frete ajudante"],
+    ['freight', "Fretes pagos"],
+    ['occupationalHealth', "Saúde Ocupacional"],
+  ] },
+]
+
+export const cashCategories = cashGroups.flatMap(({ title, side, group, items }) =>
+  items.map(([id, name, dreGroup]) => ({ id, name, side, title, group: dreGroup || group })))
+
+export function cashCategoryFor(name, amount) {
+  const side = amount < 0 ? 'payment' : 'income'
+  const label = name.trim().toLocaleLowerCase('pt-BR')
+  return cashCategories.find(item => item.side === side && item.name.toLocaleLowerCase('pt-BR') === label)
+}
+
 export const months = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez']
 export const monthKey = (year, index) => year + '-' + String(index + 1).padStart(2, '0')
 export const sum = (rows, predicate = () => true) =>
@@ -35,7 +126,11 @@ export function demo() {
   }
   const statement = [
     { id: 'demo-bank-fee', account: 'main', description: 'Débito de fornecedor', amount: rows[1].amount, actual: rows[1].actual },
-    { id: 'demo-bank-pix', account: 'main', description: 'Recebimento via Pix', amount: 125000, actual: '2026-01-18' }
+    {
+      id: 'demo-bank-pix', account: 'main', description: 'Recebimento via Pix',
+      memo: 'Cliente Horizonte · Pagamento da nota fiscal 358', reference: '00078421',
+      amount: 125000, actual: '2026-01-18'
+    }
   ]
   return { accounts, rows, statement }
 }
@@ -57,6 +152,70 @@ export function cashPeriods(accounts, rows, year, field) {
     balance += opening + income + payment + transfer
     return { previous, opening, income, payment, transfer, balance, rows: current }
   })
+}
+
+export function cashReportRows(planned, realized, categoryNames = new Map()) {
+  const periods = planned.flatMap((period, index) => [period, realized[index]])
+  const details = periods.map(period => {
+    const income = new Map()
+    const payment = new Map()
+    let incoming = 0, outgoing = 0
+    for (const row of period.rows) {
+      if (row.transfer) {
+        if (row.amount > 0) incoming += row.amount
+        else outgoing += row.amount
+        continue
+      }
+      const amounts = row.amount < 0 ? payment : income
+      amounts.set(row.category, (amounts.get(row.category) || 0) + row.amount)
+    }
+    return { ...period, incomeByCategory: income, paymentByCategory: payment, incoming, outgoing }
+  })
+
+  const rows = []
+  function add(name, style, get, showTotal = true) {
+    const values = details.map(get)
+    const total = offset => showTotal ? values.reduce((sum, value, index) =>
+      index % 2 === offset ? sum + value : sum, 0) : null
+    rows.push({ name, style, values: [...values, total(0), total(1)] })
+  }
+
+  function addCategories(side) {
+    const groups = cashGroups.filter(group => group.side === side)
+    const key = side === 'income' ? 'incomeByCategory' : 'paymentByCategory'
+    const included = new Set()
+    for (const group of groups) {
+      if (group.title) {
+        add(group.title, 'group', period => group.items.reduce((total, [id]) =>
+          total + (period[key].get(id) || 0), 0))
+      }
+      for (const [id, name] of group.items) {
+        included.add(id)
+        add(name, group.title ? 'child' : '', period => period[key].get(id) || 0)
+      }
+    }
+    // Categorias personalizadas, antigas e ainda não classificadas também compõem o total.
+    for (const period of details) {
+      for (const id of period[key].keys()) {
+        if (included.has(id)) continue
+        included.add(id)
+        add(categoryNames.get(id) || categories.unknown[0], '', item => item[key].get(id) || 0)
+      }
+    }
+  }
+
+  add('Saldo do Mês Anterior', 'group', period => period.previous, false)
+  add('Total de Recebimentos', 'total', period => period.income + period.opening)
+  addCategories('income')
+  add('Saldo Inicial', '', period => period.opening)
+  add('Total de Pagamentos', 'total', period => period.payment)
+  addCategories('payment')
+  add('Geração de Caixa do Período', 'total', period => period.opening + period.income + period.payment)
+  add('Total de Transferências', 'group', period => period.transfer)
+  add('Transferência de Entrada', 'child', period => period.incoming)
+  add('Transferência de Saída', 'child', period => period.outgoing)
+  add('Saldo Final de Caixa', 'total', period => period.balance, false)
+  return rows
 }
 
 export function parseMoney(value) {
@@ -121,7 +280,8 @@ export function parseCsv(text) {
       competence: dateKey(cell.data_de_competencia), expected: dateKey(cell.data_de_pagamento_esperada) || dateKey(cell.data_de_vencimento),
       actual, invalidActual: Boolean(cell.data_de_quitacao?.trim() && !actual),
       description: cell.descricao?.trim() || 'Lançamento importado',
-      category: 'unknown', originalCategory: cell.categoria?.trim() || ''
+      category: cashCategoryFor(cell.categoria || '', amount)?.id || 'unknown',
+      originalCategory: cell.categoria?.trim() || ''
     }
   })
 }
@@ -133,10 +293,13 @@ export function parseOfx(text, name) {
     const field = tag => new RegExp('<' + tag + '>([^<\r\n]+)', 'i').exec(entry)?.[1].trim() || ''
     const date = dateKey(field('DTPOSTED'))
     const fitId = field('FITID')
+    const memo = field('MEMO')
+    const description = field('NAME') || memo || 'Movimentação bancária'
     return {
       source: fitId ? 'ofx:' + name + ':' + fitId : '',
       name, amount: parseMoney(field('TRNAMT')), competence: date, expected: date, actual: date,
-      description: field('NAME') || field('MEMO') || 'Movimentação bancária', category: 'unknown'
+      description, memo: memo === description ? '' : memo,
+      reference: field('REFNUM') || field('CHECKNUM'), category: 'unknown'
     }
   })
 }
@@ -161,12 +324,32 @@ export function reconcileStatement(data, entryId, rowId, details) {
   if (!entry) throw new Error('Este item não está mais pendente.')
   const row = rowId ? reconciliationCandidates(data.rows, entry).find(item => item.id === rowId) : details
   if (!row) throw new Error('Selecione um lançamento disponível para conciliar.')
+  const reconciliation = rowId ? { previousActual: row.actual || '' } : { createdFromStatement: true }
   const linked = {
     ...row, statementId: entry.id, account: entry.account, amount: entry.amount, actual: entry.actual
   }
   return {
     ...data,
     rows: rowId ? data.rows.map(item => item.id === rowId ? linked : item) : [...data.rows, linked],
-    statement: data.statement.map(item => item.id === entryId ? { ...item, rowId: linked.id } : item)
+    statement: data.statement.map(item => item.id === entryId ? { ...item, rowId: linked.id, reconciliation } : item)
+  }
+}
+
+export function undoReconciliation(data, entryId) {
+  const entry = data.statement.find(item => item.id === entryId && item.rowId)
+  const row = data.rows.find(item => item.id === entry?.rowId && item.statementId === entryId)
+  if (!entry || !row) throw new Error('A conciliação não está mais disponível.')
+
+  const pending = { ...entry }
+  delete pending.rowId
+  delete pending.reconciliation
+  const restored = { ...row, actual: entry.reconciliation?.previousActual ?? row.actual }
+  delete restored.statementId
+  return {
+    ...data,
+    statement: data.statement.map(item => item.id === entryId ? pending : item),
+    rows: entry.reconciliation?.createdFromStatement
+      ? data.rows.filter(item => item.id !== row.id)
+      : data.rows.map(item => item.id === row.id ? restored : item)
   }
 }

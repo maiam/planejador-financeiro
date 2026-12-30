@@ -21,3 +21,21 @@ dialog{width:min(540px,calc(100% - 24px));border:1px solid var(--line);border-ra
 .reconciliation-action{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;color:var(--muted);font-size:13px;text-align:center}
 .reconciliation-empty{background:#f5f6f7;border:1px dashed var(--line);border-radius:8px;display:grid;flex:1;align-content:center;gap:12px;padding:14px;font-size:14px}
 @media(max-width:700px){.reconciliation-pair{grid-template-columns:minmax(0,1fr);gap:8px;border-bottom:1px solid var(--line);padding-bottom:15px}.reconciliation-action:empty{display:none}.reconciliation-action{order:1}}
+.planner-editor{display:grid;gap:12px;min-width:0}
+.planner-editor label,.planner-editor input,.planner-editor select{min-width:0;width:100%}
+.planner-editor .fields{grid-template-columns:repeat(auto-fit,minmax(min(100%,175px),1fr))}
+.planner-editor .error{margin:0;font-size:14px}
+.planner-editor .error:empty{display:none}
+.planner-editor footer{padding-top:12px}
+.category-picker{display:grid;align-content:start;gap:4px;min-width:0;color:var(--muted);font-size:13px;font-weight:600}
+.category-picker details{position:relative;min-width:0}
+.category-picker summary{cursor:pointer;min-height:40px;padding:10px 12px;color:#111827;background:white;border:1px solid #bcc7d0;border-radius:7px}
+.category-menu{position:absolute;z-index:2;top:calc(100% + 4px);left:0;width:100%;min-width:min(260px,80vw);padding:8px;display:grid;gap:6px;background:white;border:1px solid var(--line);border-radius:9px;box-shadow:0 8px 22px #101a2d24}
+.category-options{max-height:210px;overflow:auto}
+.category-options button{width:100%;text-align:left;border:0;font-weight:500;color:#111827;overflow-wrap:anywhere}
+.category-options button[aria-pressed=true]{background:var(--wash);color:var(--green);font-weight:650}
+.category-menu p{margin:6px}
+.category-picker summary{overflow-wrap:anywhere}
+.category-picker .category-options button[hidden]{display:none}
+.category-options small{display:block;margin-top:3px;color:var(--muted);font-size:12px;font-weight:400}
+table.report tbody th{max-width:clamp(150px,30vw,360px);white-space:normal;line-height:1.35}

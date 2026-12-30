@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { cashPeriods, demo, parseCsv, parseOfx, withoutAccount, reconcileStatement } from '../public/finance.js'
+import { cashCategories, cashPeriods, cashReportRows, demo, parseCsv, parseOfx, withoutAccount, reconcileStatement, undoReconciliation } from '../public/finance.js'
 
 test('caixa usa a data esperada no previsto e a quitação no realizado', () => {
   const { accounts } = demo()
@@ -46,6 +46,23 @@ test('OFX extrai data, valor e identificador bancário', () => {
   assert.equal(row.amount, -2135)
 })
 
+test('OFX preserva o histórico complementar e a referência com zeros à esquerda', () => {
+  const [row] = parseOfx(
+    '<STMTTRN><NAME>Pix recebido<MEMO>Pedido 123<REFNUM>00042<CHECKNUM>7</STMTTRN>',
+    'Banco Exemplo'
+  )
+  assert.equal(row.description, 'Pix recebido')
+  assert.equal(row.memo, 'Pedido 123')
+  assert.equal(row.reference, '00042')
+})
+
+test('OFX usa o histórico como descrição e o número do documento como referência quando necessário', () => {
+  const [row] = parseOfx('<STMTTRN><MEMO>Pagamento<CHECKNUM>0012</STMTTRN>', 'Banco Exemplo')
+  assert.equal(row.description, 'Pagamento')
+  assert.equal(row.memo, '')
+  assert.equal(row.reference, '0012')
+})
+
 test('excluir conta remove as duas pontas de suas transferências', () => {
   const data = {
     accounts: [{ id: 'a' }, { id: 'b' }],
@@ -73,4 +90,78 @@ test('conciliar baixa o lançamento existente sem duplicar o caixa', () => {
   assert.equal(next.statement[0].rowId, row.id)
   assert.throws(() => reconcileStatement(next, 'e', 'r'))
   assert.equal(data.rows[0].actual, '')
+})
+
+test('excluir conciliação devolve o extrato aos pendentes e restaura a quitação anterior', () => {
+  const entry = { id: 'e', account: 'bank', amount: 1200, actual: '2026-01-09', reference: '00042' }
+  for (const actual of ['', entry.actual]) {
+    const row = { id: 'r', account: 'bank', amount: 1200, expected: '2026-01-08', actual }
+    const data = { rows: [row], statement: [entry] }
+    const linked = reconcileStatement(data, 'e', 'r')
+    const pending = undoReconciliation(linked, 'e')
+    assert.deepEqual(pending, data)
+    assert.equal(linked.statement[0].rowId, 'r')
+    assert.throws(() => undoReconciliation(pending, 'e'))
+    assert.equal(reconcileStatement(pending, 'e', 'r').rows.length, 1)
+  }
+})
+
+test('excluir conciliação remove apenas o lançamento criado pelo extrato', () => {
+  const entry = { id: 'e', account: 'bank', amount: 1200, actual: '2026-01-09' }
+  const data = { rows: [{ id: 'other' }], statement: [entry] }
+  const linked = reconcileStatement(data, 'e', null, { id: 'created', description: 'Pix' })
+  assert.deepEqual(undoReconciliation(linked, 'e'), data)
+})
+
+test('conciliação antiga sem origem preserva o lançamento e a quitação', () => {
+  const entry = { id: 'e', rowId: 'r', actual: '2026-01-09' }
+  const row = { id: 'r', statementId: 'e', actual: entry.actual }
+  const pending = undoReconciliation({ rows: [row], statement: [entry] }, 'e')
+  assert.deepEqual(pending.rows, [{ id: 'r', actual: entry.actual }])
+  assert.deepEqual(pending.statement, [{ id: 'e', actual: entry.actual }])
+})
+
+test('categorias com o mesmo nome são identificadas pelo tipo de lançamento do CSV', () => {
+  const header = 'valor;tipo;data_de_competencia;conta_financeira;categoria'
+  const lines = ['Vendas em Dinheiro', 'Empréstimos de Bancos'].flatMap(name =>
+    ['REVENUE', 'EXPENSE'].map(type => '100,00;' + type + ';01/01/2026;Banco;' + name))
+  const rows = parseCsv([header, ...lines].join('\n'))
+  assert.equal(new Set(cashCategories.map(item => item.id)).size, 49)
+  assert.deepEqual(rows.map(row => row.category), ['cashSalesIn', 'cashSalesOut', 'bankLoanIn', 'bankLoanOut'])
+})
+
+test('fluxo mensal separa categorias, saldos, geração de caixa e as duas pontas de transferências', () => {
+  const accounts = [{ id: 'a', since: '2026-01-01', opening: 500 }]
+  const base = { account: 'a', expected: '2026-01-15', actual: '2026-01-15' }
+  const rows = [
+    { ...base, category: 'productSales', amount: 3000, actual: '2026-02-01' },
+    { ...base, category: 'cashSalesOut', amount: -1000 },
+    { ...base, transfer: 'in', amount: 700 },
+    { ...base, transfer: 'out', amount: -400 }
+  ]
+  const report = cashReportRows(cashPeriods(accounts, rows, 2026, 'expected'), cashPeriods(accounts, rows, 2026, 'actual'))
+  const values = name => report.find(row => row.name === name).values
+  assert.equal(report.length, 72)
+  assert.deepEqual(values('Total de Recebimentos').slice(0, 4), [3500, 500, 0, 3000])
+  assert.deepEqual(values('3.01 Receitas de Vendas e de Serviços').slice(-2), [3000, 3000])
+  assert.deepEqual(values('4.02 Despesas com Vendas e Serviços').slice(-2), [-1000, -1000])
+  assert.deepEqual(values('Geração de Caixa do Período').slice(0, 2), [2500, -500])
+  assert.equal(values('Transferência de Entrada')[0], 700)
+  assert.equal(values('Transferência de Saída')[0], -400)
+  assert.equal(values('Total de Transferências')[0], 300)
+  assert.deepEqual(values('Saldo Final de Caixa').slice(0, 4), [2800, -200, 2800, 2800])
+  assert.deepEqual(values('Saldo Final de Caixa').slice(-2), [null, null])
+})
+
+test('fluxo inclui categorias personalizadas e lançamentos a classificar fora dos grupos padrão', () => {
+  const accounts = [{ id: 'a', since: '2026-01-01', opening: 0 }]
+  const rows = [
+    { account: 'a', actual: '2026-01-01', category: 'custom', amount: -123 },
+    { account: 'a', actual: '2026-01-01', category: 'unknown', amount: -456 }
+  ]
+  const periods = cashPeriods(accounts, rows, 2026, 'actual')
+  const report = cashReportRows(periods, periods, new Map([['custom', 'Outros gastos']]))
+  assert.equal(report.find(row => row.name === 'Outros gastos').values[0], -123)
+  assert.equal(report.find(row => row.name === 'A classificar').values[0], -456)
+  assert.equal(report.find(row => row.name === 'Total de Pagamentos').values[0], -579)
 })
