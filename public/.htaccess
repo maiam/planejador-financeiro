@@ -1,5 +1,5 @@
 <IfModule mod_headers.c>
-    <FilesMatch "^(index\.html|app\.js|finance\.js)$">
+    <FilesMatch "^(index\.html|styles\.css|app\.js|finance\.js)$">
         Header always set Cache-Control "no-cache"
     </FilesMatch>
 </IfModule>
