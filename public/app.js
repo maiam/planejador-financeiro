@@ -121,7 +121,11 @@ function render() {
     return
   }
   if (active === 'movimentos') {
-    app.innerHTML = header + filter + '<div id="movement-results">' + movementTable(rows) + '</div>'
+    const tabs = '<nav class="movement-tabs" aria-label="Visões de movimentações">' +
+      [['statement','Conciliação'],['rows','Todos os lançamentos']].map(([id,title]) =>
+        '<button type="button" data-action="movement-view" data-id="' + id + '" aria-pressed="' + (movementView === id) + '">' + title + '</button>').join('') + '</nav>'
+    app.innerHTML = header + tabs + filter + '<div id="movement-results">' +
+      (movementView === 'statement' ? reconciliationList() : movementTable(rows)) + '</div>'
     return
   }
 
