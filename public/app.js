@@ -29,10 +29,13 @@ const amount = value => value < 0 ? '(' + numbers.format(-value / 100) + ')' : n
 const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
 })[char])
-const today = new Date().toISOString().slice(0, 10)
+const localDate = new Date()
+const today = new Date(localDate - localDate.getTimezoneOffset() * 60000).toISOString().slice(0, 10)
 let year = workspace.value === 'demo' ? 2026 : new Date().getFullYear(), account = '', month = '5', showAv = false, status = '', page = 0
 let noticeTimer
 let movementView = 'statement', statementStatus = 'pending', statementQuery = '', statementMonth = ''
+let movementQuery = ''
+let chartObserver
 
 function announce(message) {
   clearTimeout(noticeTimer)
@@ -70,6 +73,7 @@ const button = (action, title, style = '') => '<button type="button" data-action
 const card = (title, value) => '<div class="card"><span>' + title + '</span><strong>' + value + '</strong></div>'
 
 function render() {
+  chartObserver?.disconnect()
   const route = location.hash.slice(1)
   const active = Object.hasOwn(routes, route) ? route : 'fluxo'
   const [title, , description] = routes[active]
@@ -87,7 +91,8 @@ function render() {
     selectOptions(availableYears.map(n => [n,n]), year) + '</select>') +
     label('Conta financeira', '<select id="account"><option value="">Todas as contas</option>' + accountOptions(account) + '</select>') +
     (active === 'fluxo' || active === 'geral' ? label('Mês do resumo', '<select id="month">' + selectOptions(months.map((name,i) => [i,name]), month) + '</select>') : '') +
-    (active === 'movimentos' && movementView === 'rows' ? label('Situação', '<select id="status">' + selectOptions([
+    (active === 'movimentos' && movementView === 'rows' ? label('Buscar lançamentos', '<input id="movement-search" type="search" value="' + escape(movementQuery) + '" placeholder="Descrição ou categoria">') +
+      label('Situação', '<select id="status">' + selectOptions([
       ['', 'Todas'], ['paid', 'Quitados'], ['pending', 'Em aberto'], ['unknown', 'A classificar']
     ], status) + '</select>') + (data.accounts.length > 1 ? button('transfer', 'Transferir entre contas') : '') : '') +
     (active === 'movimentos' && movementView === 'statement' ?
@@ -102,8 +107,10 @@ function render() {
         row.account === item.id && row.actual && row.actual >= item.since && row.actual <= today)
       const id = escape(item.id)
       return '<article class="card"><span>' + escape(item.name) + '</span><strong>' + money(balance) +
-        '</strong><div class="actions account-actions"><button data-action="view-account" data-id="' + id +
-        '">Ver movimentações</button><button class="danger" data-action="delete-account" data-id="' + id +
+        '</strong><p>Saldo inicial de ' + money(item.opening) + ' em ' + formatDate(item.since) + '</p>' +
+        '<div class="actions account-actions"><button data-action="view-account" data-id="' + id +
+        '">Ver movimentações</button<button class="subtle" data-action="edit-account" data-id="' + id +
+        '">Editar saldo inicial</button><button class="danger" data-action="delete-account" data-id="' + id +
         '">Excluir conta</button></div></article>'
     }).join('') + (data.accounts.length ? '' : '<p>Cadastre uma conta ou importe um CSV para começar.</p>') + '</div>'
     return
@@ -114,11 +121,7 @@ function render() {
     return
   }
   if (active === 'movimentos') {
-    const tabs = '<nav class="movement-tabs" aria-label="Visões de movimentações">' +
-      [['statement','Conciliação'],['rows','Todos os lançamentos']].map(([id,title]) =>
-        '<button type="button" data-action="movement-view" data-id="' + id + '" aria-pressed="' + (movementView === id) + '">' + title + '</button>').join('') + '</nav>'
-    app.innerHTML = header + tabs + filter + '<div id="movement-results">' +
-      (movementView === 'statement' ? reconciliationList() : movementTable(rows)) + '</div>'
+    app.innerHTML = header + filter + '<div id="movement-results">' + movementTable(rows) + '</div>'
     return
   }
 
@@ -134,6 +137,8 @@ function render() {
       '<section class="cards">' + card('Lançamentos em aberto', rows.filter(row => !row.actual).length) +
       card('A classificar', rows.filter(row => row.category === 'unknown' && !row.transfer).length) + '</section>' + cashTable(planned, realized))
   drawChart(planned, realized)
+  chartObserver = new ResizeObserver(() => drawChart(planned, realized))
+  chartObserver.observe(document.querySelector('#chart'))
 }
 
 function report(title, mainColumns, subColumns, rows, summary) {
@@ -298,8 +303,17 @@ function archiveStatement(id, archived) {
   }
 }
 
+function movementCategory(row) {
+  if (row.transfer) return 'Transferência'
+  const name = categories[row.category][0]
+  return row.originalCategory && row.category === 'unknown' ? name + ' · ' + row.originalCategory : name
+}
+
 function movementTable(rows) {
-  const visible = rows.filter(row => [row.competence,row.actual,row.expected].some(date => date?.startsWith(String(year))) &&
+  const query = movementQuery.trim().toLocaleLowerCase('pt-BR')
+  const visible = rows.filter(row =>
+    (!query || [row.description, movementCategory(row)].some(value =>
+      value?.toLocaleLowerCase('pt-BR').includes(query))) && [row.competence,row.actual,row.expected].some(date => date?.startsWith(String(year))) &&
     (!status || (status === 'unknown' ? row.category === 'unknown' && !row.transfer : status === 'paid' ? row.actual : !row.actual)))
     .sort((a,b) => (b.actual || b.expected).localeCompare(a.actual || a.expected))
   const pageSize = 40
@@ -307,9 +321,7 @@ function movementTable(rows) {
   page = Math.min(page, last)
   const body = visible.slice(page * pageSize, (page + 1) * pageSize).map(row => {
     const name = data.accounts.find(item => item.id === row.account)?.name
-    const category = row.transfer ? 'Transferência' : categories[row.category][0]
-    return '<tr><td>' + escape(row.description) + '</td><td>' + escape(name) + '</td><td>' + category +
-      (row.originalCategory && row.category === 'unknown' ? ' · ' + escape(row.originalCategory) : '') + '</td><td>' +
+    return '<tr><td>' + escape(row.description) + '</td><td>' + escape(name) + '</td><td>' + escape(movementCategory(row)) + '</td><td>' +
       formatDate(row.competence) + '</td><td>' + formatDate(row.actual || row.expected) + '</td><td>' + money(row.amount) +
       '</td><td><span class="pill ' + (row.actual ? '' : 'pending') + '">' + (row.actual ? 'Quitado' : 'Em aberto') + '</span></td><td>' +
       (row.transfer ? '—' : '<button class="subtle" data-action="edit" data-id="' + escape(row.id) + '">Editar</button>') + '</td></tr>'
@@ -418,6 +430,7 @@ function replaceData(nextData, message, resetFilters = true) {
   if (resetFilters) {
     account = ''
     status = ''
+    movementQuery = ''
     statementMonth = ''
     statementQuery = ''
     statementStatus = 'pending'
@@ -498,16 +511,30 @@ function movementForm(row) {
   })
 }
 
-function accountForm() {
-  openForm('Nova conta bancária', label('Nome da conta','<input name="name" required maxlength="100">') +
-    '<div class="fields">' + label('Saldo inicial (R$)','<input name="opening" inputmode="decimal" value="0,00" required>') +
-    dateField('Data de abertura no sistema','since',today,true) + '</div>', 'Criar conta', form => {
-    const name = form.get('name').trim(), opening = parseMoney(form.get('opening'))
-    if (!name || !Number.isFinite(opening)) throw new Error('Informe o nome e um saldo inicial válido.')
-    if (data.accounts.some(item => item.name.toLowerCase() === name.toLowerCase())) throw new Error('Já existe uma conta com esse nome.')
-    data.accounts.push({ id: crypto.randomUUID(), name, opening, since: form.get('since') })
-    finish('Conta criada.')
-  })
+function accountForm(bank) {
+  const nameField = bank ? '<p>' + escape(bank.name) + '</p>' :
+    label('Nome da conta', '<input name="name" required maxlength="100">')
+  const initial = ((bank?.opening ?? 0) / 100).toFixed(2).replace('.', ',')
+  openForm(bank ? 'Editar saldo inicial' : 'Nova conta bancária', nameField +
+    '<div class="fields">' + label('Saldo inicial (R$)', '<input name="opening" inputmode="decimal" value="' + initial + '" required>') +
+    dateField('Data de abertura no sistema', 'since', bank?.since || today, true) + '</div>',
+    bank ? 'Salvar saldo inicial' : 'Criar conta', form => {
+      const name = bank?.name ?? form.get('name').trim()
+      const opening = parseMoney(form.get('opening'))
+      const since = form.get('since')
+      if (!name || !Number.isFinite(opening)) throw new Error('Informe o nome e um saldo inicial válido.')
+      if (!bank && data.accounts.some(item => item.name.toLowerCase() === name.toLowerCase())) {
+        throw new Error('Já existe uma conta com esse nome.')
+      }
+      if (bank && [...data.rows, ...data.statement].some(row => row.account === bank.id &&
+        [row.actual, row.expected].some(date => date && date < since))) {
+        throw new Error('A abertura precisa ser igual ou anterior à primeira movimentação de caixa da conta.')
+      }
+      const accounts = bank
+        ? data.accounts.map(item => item.id === bank.id ? { ...item, opening, since } : item)
+        : [...data.accounts, { id: crypto.randomUUID(), name, opening, since }]
+      replaceData({ ...data, accounts }, bank ? 'Saldo inicial atualizado.' : 'Conta criada.', false)
+    })
 }
 
 function transferForm() {
@@ -602,6 +629,7 @@ function importForm() {
         statementStatus = 'pending'
         statementMonth = ''
         statementQuery = ''
+        movementQuery = ''
         page = 0
         dialog.close()
         location.hash = 'movimentos'
@@ -613,7 +641,7 @@ function importForm() {
 
 app.addEventListener('change', event => {
   const { id, value } = event.target
-  if (id === 'statement-query') return
+  if (id === 'statement-query' || id === 'movement-search') return
   if (id === 'statement-status') statementStatus = value
   if (id === 'statement-month') statementMonth = value
   if (id === 'year') year = +value
@@ -626,10 +654,18 @@ app.addEventListener('change', event => {
   document.getElementById(id)?.focus()
 })
 app.addEventListener('input', event => {
-  if (event.target.id !== 'statement-query') return
-  statementQuery = event.target.value
+  const { id, value } = event.target
+  if (id !== 'statement-query' && id !== 'movement-search') return
   page = 0
-  document.querySelector('#movement-results').innerHTML = reconciliationList()
+  const results = document.querySelector('#movement-results')
+  if (id === 'statement-query') {
+    statementQuery = value
+    results.innerHTML = reconciliationList()
+  } else {
+    movementQuery = value
+    const rows = data.rows.filter(row => !account || row.account === account)
+    results.innerHTML = movementTable(rows)
+  }
 })
 app.addEventListener('click', event => {
   const target = event.target.closest('[data-action]')
@@ -652,12 +688,14 @@ app.addEventListener('click', event => {
     case 'account': accountForm(); break
     case 'delete-account': deleteAccountForm(id); break
     case 'reset-data': resetDataForm(); break
+    case 'edit-account': accountForm(data.accounts.find(item => item.id === id)); break
     case 'transfer': transferForm(); break
     case 'import': importForm(); break
     case 'view-account':
       movementView = 'rows'
       account = id
       status = ''
+      movementQuery = ''
       if (location.hash === '#movimentos') render()
       else location.hash = 'movimentos'
       break
@@ -669,5 +707,4 @@ dialog.addEventListener('click', event => {
   if (event.target.closest('[data-action="close"]')) dialog.close()
 })
 window.addEventListener('hashchange', () => { page = 0; render() })
-window.addEventListener('resize', render)
 render()
