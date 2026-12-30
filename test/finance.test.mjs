@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { cashCategories, cashPeriods, cashReportRows, demo, parseCsv, parseOfx, withoutAccount, reconcileStatement, undoReconciliation } from '../public/finance.js'
+import { categoryHistory, suggestCategory, cashCategories, cashPeriods, cashReportRows, demo, parseCsv, parseOfx, withoutAccount, reconcileStatement, undoReconciliation } from '../public/finance.js'
 
 test('caixa usa a data esperada no previsto e a quitação no realizado', () => {
   const { accounts } = demo()
@@ -164,4 +164,46 @@ test('fluxo inclui categorias personalizadas e lançamentos a classificar fora d
   assert.equal(report.find(row => row.name === 'Outros gastos').values[0], -123)
   assert.equal(report.find(row => row.name === 'A classificar').values[0], -456)
   assert.equal(report.find(row => row.name === 'Total de Pagamentos').values[0], -579)
+})
+
+test('sugestão usa histórico conciliado da mesma conta em meses anteriores, mesmo com valores diferentes', () => {
+  const data = demo()
+  const entry = data.statement.find(item => item.id === 'demo-phone-3')
+  const history = categoryHistory(data)
+  const result = suggestCategory({ ...entry, description: 'PIX CONÉCTA TELECOM 845', amount: -31000 }, history)
+  assert.equal(result.selected, 'telecom')
+  assert.equal(result.matches[0].count, 3)
+  for (const changes of [
+    { account: 'reserve' }, { amount: 20990 }, { actual: '2026-01-25' }, { archived: true },
+    { description: 'Pix enviado', memo: 'Fatura 746' }, { description: 'Pagamento Conecta Saúde' }
+  ]) {
+    assert.equal(suggestCategory({ ...entry, ...changes }, history).matches.length, 0)
+  }
+})
+
+test('histórico conflitante mostra opções sem selecionar e ignora vínculos desfeitos', () => {
+  const data = demo()
+  const entry = data.statement.find(item => item.id === 'demo-phone-3')
+  data.rows.find(row => row.id === 'phone-0').category = 'expenses'
+  const result = suggestCategory(entry, categoryHistory(data))
+  assert.equal(result.selected, undefined)
+  assert.deepEqual(result.matches.map(item => item.category), ['telecom', 'expenses'])
+  const updated = undoReconciliation(data, 'demo-phone-0')
+  assert.equal(suggestCategory(entry, categoryHistory(updated)).selected, 'telecom')
+  const oneMonth = undoReconciliation(updated, 'demo-phone-1')
+  assert.equal(suggestCategory(entry, categoryHistory(oneMonth)).selected, undefined)
+})
+
+test('sugestão usa o complemento do extrato e ignora categorias pendentes e datas futuras', () => {
+  const data = demo()
+  const entry = data.statement.find(item => item.id === 'demo-phone-3')
+  for (const item of data.statement.filter(item => item.id.startsWith('demo-phone-'))) {
+    item.description = 'Pagamento Pix'
+    item.memo = 'Conecta Telecom ' + item.id.slice(-1)
+  }
+  data.rows.find(item => item.id === 'phone-0').category = 'unknown'
+  const result = suggestCategory(entry, categoryHistory(data))
+  assert.equal(result.selected, 'telecom')
+  assert.equal(result.matches[0].count, 2)
+  assert.equal(suggestCategory({ ...entry, actual: '2026-03-20' }, categoryHistory(data)).selected, undefined)
 })
