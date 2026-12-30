@@ -39,3 +39,5 @@ dialog{width:min(540px,calc(100% - 24px));border:1px solid var(--line);border-ra
 .category-picker .category-options button[hidden]{display:none}
 .category-options small{display:block;margin-top:3px;color:var(--muted);font-size:12px;font-weight:400}
 table.report tbody th{max-width:clamp(150px,30vw,360px);white-space:normal;line-height:1.35}
+.category-hint{display:grid;gap:5px;margin:2px 0 0;font-size:12px;line-height:1.4;font-weight:500;color:var(--green)}
+.category-hint button{font-size:12px;min-height:32px;padding:5px 8px;text-align:left;overflow-wrap:anywhere}

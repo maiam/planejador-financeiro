@@ -1,4 +1,4 @@
-import { categories, cashCategories, cashReportRows, months, monthKey, sum, demo, cashPeriods, parseCsv, parseOfx, parseMoney, withoutAccount, reconciliationCandidates, reconcileStatement, undoReconciliation } from './finance.js?v=7'
+import { categories, cashCategories, cashReportRows, months, monthKey, sum, demo, cashPeriods, parseCsv, parseOfx, parseMoney, withoutAccount, reconciliationCandidates, reconcileStatement, undoReconciliation, categoryHistory, suggestCategory } from './finance.js?v=8'
 
 const app = document.querySelector('#app')
 const dialog = document.querySelector('#dialog')
@@ -227,6 +227,7 @@ function reconciliationList() {
   const pageSize = 20
   const last = Math.max(0, Math.ceil(visible.length / pageSize) - 1)
   page = Math.min(page, last)
+  const pastCategories = statementStatus === 'pending' ? categoryHistory(data) : new Map()
   const pairs = visible.slice(page * pageSize, (page + 1) * pageSize).map((entry, index) => {
     const id = escape(entry.id)
     const bankName = data.accounts.find(bank => bank.id === entry.account)?.name
@@ -243,7 +244,7 @@ function reconciliationList() {
     const history = (entry.memo ? '<span>' + escape(entry.memo) + '</span>' : '') +
       (entry.reference ? '<span>Referência ' + escape(entry.reference) + '</span>' : '')
     const left = reconciliationCard('Extrato bancário', entry, entry.actual, bankName, statementActions, history)
-    const right = plannerCard(entry, row, formId)
+    const right = plannerCard(entry, row, formId, pastCategories)
     return '<section class="reconciliation-pair">' + left + '<div class="reconciliation-action">' + state + '</div>' + right + '</section>'
   }).join('')
   return (pairs || '<p class="panel">Nenhum item de extrato para os filtros selecionados.</p>') +
@@ -268,7 +269,7 @@ function categoryButton(id, name, selected, title) {
     (title ? '<small>' + escape(title) + '</small>' : '') + '</button>'
 }
 
-function categoryPicker(selected) {
+function categoryPicker(selected, hint) {
   const options = categoryList().map(([id, name, title]) => categoryButton(id, name, selected, title)).join('')
   return '<div class="category-picker"><span>Categoria</span>' +
     '<input type="hidden" name="category" value="' + escape(selected) + '">' +
@@ -276,7 +277,7 @@ function categoryPicker(selected) {
     '<div class="category-menu"><input type="search" aria-label="Buscar categoria" placeholder="Buscar categoria">' +
     '<div class="category-options">' + options + '</div>' +
     '<p hidden>Nenhuma categoria encontrada</p>' + button('add-category', '+ Nova categoria') +
-    '</div></details></div>'
+    '</div></details>' + hint + '</div>'
 }
 
 function selectCategory(picker, id) {
@@ -284,6 +285,7 @@ function selectCategory(picker, id) {
   field.value = id
   field.dispatchEvent(new Event('change', { bubbles: true }))
   picker.querySelector('summary').textContent = categoryName(id)
+  picker.querySelector('.category-hint')?.remove()
   picker.querySelectorAll('[data-action="select-category"]').forEach(option => {
     option.setAttribute('aria-pressed', String(option.dataset.id === id))
   })
@@ -321,13 +323,26 @@ function addCategoryForm(picker) {
   })
 }
 
-function plannerCard(entry, row, formId) {
+function categoryHint({ matches, selected }) {
+  if (!matches.length) return ''
+  if (selected) {
+    return '<p class="category-hint">Sugerida com base em ' + matches[0].count + ' conciliações anteriores</p>'
+  }
+  const options = matches.slice(0, 3).map(({ category, count }) =>
+    '<button type="button" class="subtle" data-action="select-category" data-id="' + escape(category) +
+    '">' + escape(categoryName(category)) + ' (' + count + ')</button>').join('')
+  return '<div class="category-hint"><span>Usadas em extratos semelhantes</span>' + options + '</div>'
+}
+
+function plannerCard(entry, row, formId, history) {
   const id = escape(entry.id)
   const editing = editingEntry === entry.id
   const draft = plannerDrafts.get(entry.id)
-  const category = draft?.category || row?.category || 'unknown'
+  const current = draft?.category || row?.category || 'unknown'
+  const suggestion = current === 'unknown' && !draft?.category ? suggestCategory(entry, history) : { matches: [] }
+  const category = suggestion.selected || current
   const description = draft?.description ?? row?.description ?? entry.description
-  const classification = categoryPicker(category)
+  const classification = categoryPicker(category, categoryHint(suggestion))
   const title = '<article class="panel reconciliation-card"><h2>Lançamento do planejador</h2>'
   if (!row && entry.archived) {
     return title + '<div class="reconciliation-empty"><strong>Nenhum lançamento correspondente</strong></div></article>'
@@ -369,7 +384,9 @@ function statementForm(id) {
   const context = '<p><strong>' + escape(entry.description) + '</strong> · ' + money(entry.amount) + ' · ' +
     formatDate(entry.actual) + '</p>'
   const complete = rowId => {
-    const category = plannerDrafts.get(id)?.category
+    const row = data.rows.find(item => item.id === rowId)
+    const suggestion = row?.category === 'unknown' ? suggestCategory(entry, categoryHistory(data)) : {}
+    const category = plannerDrafts.get(id)?.category || suggestion.selected
     const rows = category ? data.rows.map(row => row.id === rowId ? { ...row, category } : row) : data.rows
     replaceData(reconcileStatement({ ...data, rows }, id, rowId), 'Lançamento conciliado.', false)
     plannerDrafts.delete(id)

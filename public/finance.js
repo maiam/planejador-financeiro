@@ -132,6 +132,23 @@ export function demo() {
       amount: 125000, actual: '2026-01-18'
     }
   ]
+  const phoneBills = [18990, 19500, 19990, 20990]
+  phoneBills.forEach((amount, index) => {
+    const actual = monthKey(2026, index) + '-10'
+    const entry = {
+      id: 'demo-phone-' + index, account: 'main', description: 'Pagamento Conecta Telecom',
+      memo: 'Fatura ' + (1200 + index), amount: -amount, actual
+    }
+    if (index < phoneBills.length - 1) {
+      entry.rowId = 'phone-' + index
+      entry.reconciliation = { createdFromStatement: true }
+      rows.push({
+        id: entry.rowId, account: entry.account, description: entry.description, amount: entry.amount,
+        actual, expected: actual, competence: actual, category: 'telecom', statementId: entry.id
+      })
+    }
+    statement.push(entry)
+  })
   return { accounts, rows, statement }
 }
 
@@ -312,6 +329,67 @@ export function withoutAccount(data, id) {
     accounts: data.accounts.filter(account => account.id !== id),
     rows: data.rows.filter(row => row.account !== id && !transfers.has(row.transfer))
   }
+}
+
+const genericWords = new Set([
+  'pix', 'ted', 'doc', 'pagamento', 'pago', 'recebimento', 'recebido', 'transferencia', 'credito',
+  'debito', 'boleto', 'fatura', 'bancario', 'bancaria', 'banco', 'movimentacao', 'lancamento',
+  'cartao', 'compra', 'cliente', 'fornecedor', 'favorecido', 'fav', 'enviado', 'enviada', 'via',
+  'para', 'por', 'com', 'conta', 'referente', 'mensal', 'parcela', 'tarifa', 'servico', 'servicos',
+  'ltda', 'eireli', 'mei', 'cnpj', 'cpf', 'ref', 'data', 'valor', 'dinheiro', 'deposito', 'online',
+  'janeiro', 'fevereiro', 'marco', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro',
+  'outubro', 'novembro', 'dezembro'
+])
+
+function statementWords(entry) {
+  const text = [entry.description, entry.memo].filter(Boolean).join(' ')
+    .normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase('pt-BR')
+  return new Set((text.match(/[a-z]{3,}/g) || []).filter(word => !genericWords.has(word)))
+}
+
+function similarStatement(words, other) {
+  if (!words.size || !other.size) return false
+  let common = 0
+  for (const word of words) if (other.has(word)) common++
+  if (common === 1) return words.size === 1 && other.size === 1
+  return common >= 2 && common / Math.max(words.size, other.size) >= 0.6
+}
+
+export function categoryHistory(data) {
+  const rows = new Map(data.rows.map(row => [row.id, row]))
+  const history = new Map()
+  for (const entry of data.statement) {
+    const row = rows.get(entry.rowId)
+    if (!row || row.statementId !== entry.id || entry.archived || !row.category || row.category === 'unknown') continue
+    const words = statementWords(entry)
+    if (!words.size) continue
+    const items = history.get(entry.account) || []
+    items.push({ entry, category: row.category, words })
+    history.set(entry.account, items)
+  }
+  return history
+}
+
+export function suggestCategory(entry, history) {
+  if (entry.rowId || entry.archived || !entry.amount) return { matches: [] }
+  const words = statementWords(entry)
+  const month = entry.actual.slice(0, 7)
+  const matches = new Map()
+  for (const item of history.get(entry.account) || []) {
+    const previous = item.entry
+    const previousMonth = previous.actual.slice(0, 7)
+    if (previousMonth >= month || Math.sign(previous.amount) !== Math.sign(entry.amount)) continue
+    if (!similarStatement(words, item.words)) continue
+    const match = matches.get(item.category) || { category: item.category, count: 0, months: new Set(), similarAmounts: 0 }
+    match.count++
+    match.months.add(previousMonth)
+    if (Math.abs(previous.amount - entry.amount) <= Math.abs(entry.amount) * 0.1) match.similarAmounts++
+    matches.set(item.category, match)
+  }
+  const ranked = [...matches.values()].sort((a, b) =>
+    b.months.size - a.months.size || b.count - a.count || b.similarAmounts - a.similarAmounts)
+  const selected = ranked.length === 1 && ranked[0].months.size >= 2 ? ranked[0].category : undefined
+  return { matches: ranked, selected }
 }
 
 export function reconciliationCandidates(rows, entry) {
